@@ -108,28 +108,27 @@ class NetworkInfo:
         return result
 
     def get_or_create(self, ext_addr: bytes | None, short_addr: int | None) -> DeviceInfo:
-        """
-        Find an existing DeviceInfo by ext_addr or short_addr, creating a new
-        one if neither is known.  When both are provided and map to different
-        existing entries, the ext_addr entry is authoritative and the short_addr
-        index is updated to point at it.
-        """
         norm_short = short_addr if (short_addr is not None and short_addr != BROADCAST_SHORT) else None
 
-        if ext_addr and ext_addr in self._by_ext:
-            d = self._by_ext[ext_addr]
-            if norm_short is not None:
-                if d.short_addr is None:
-                    d.short_addr = norm_short
-                self._by_short[norm_short] = d
-            return d
+        by_ext   = self._by_ext.get(ext_addr) if ext_addr else None
+        by_short = self._by_short.get(norm_short) if norm_short is not None else None
 
-        if norm_short is not None and norm_short in self._by_short:
-            d = self._by_short[norm_short]
-            if ext_addr and d.ext_addr is None:
-                d.ext_addr = ext_addr
-                self._by_ext[ext_addr] = d
-            return d
+        if by_ext is not None and by_short is not None and by_ext is not by_short:
+            # Two separate records now known to be the same device — merge them.
+            return self._merge(by_ext, by_short)
+
+        if by_ext is not None:
+            if norm_short is not None:
+                if by_ext.short_addr is None:
+                    by_ext.short_addr = norm_short
+                self._by_short[norm_short] = by_ext
+            return by_ext
+
+        if by_short is not None:
+            if ext_addr and by_short.ext_addr is None:
+                by_short.ext_addr = ext_addr
+                self._by_ext[ext_addr] = by_short
+            return by_short
 
         d = DeviceInfo(pan_id=self.pan_id, ext_addr=ext_addr, short_addr=norm_short)
         if ext_addr:
@@ -137,6 +136,41 @@ class NetworkInfo:
         if norm_short is not None:
             self._by_short[norm_short] = d
         return d
+
+    def _merge(self, primary: DeviceInfo, other: DeviceInfo) -> DeviceInfo:
+        """Fold `other` into `primary`; update all index entries to point at primary."""
+        if primary.short_addr is None and other.short_addr is not None:
+            primary.short_addr = other.short_addr
+        if primary.ext_addr is None and other.ext_addr is not None:
+            primary.ext_addr = other.ext_addr
+        primary.channels       |= other.channels
+        primary.roles          |= other.roles
+        primary.child_shorts   |= other.child_shorts
+        primary.frame_count    += other.frame_count
+        primary.tx_count       += other.tx_count
+        primary.rx_count       += other.rx_count
+        primary.rssi_samples.extend(other.rssi_samples)
+        primary.first_seen      = min(primary.first_seen, other.first_seen)
+        primary.last_seen       = max(primary.last_seen,  other.last_seen)
+        if primary.parent_short is None:
+            primary.parent_short = other.parent_short
+        if primary.network_name is None:
+            primary.network_name = other.network_name
+        if primary.ext_pan_id is None:
+            primary.ext_pan_id = other.ext_pan_id
+        primary.permit_joining = primary.permit_joining or other.permit_joining
+        if primary.last_frame_counter is None:
+            primary.last_frame_counter = other.last_frame_counter
+        # Repoint all index entries
+        if primary.ext_addr:
+            self._by_ext[primary.ext_addr]   = primary
+        if other.ext_addr:
+            self._by_ext[other.ext_addr]     = primary
+        if primary.short_addr is not None:
+            self._by_short[primary.short_addr] = primary
+        if other.short_addr is not None:
+            self._by_short[other.short_addr]   = primary
+        return primary
 
     def exists(self, ext_addr: bytes | None, short_addr: int | None) -> bool:
         if ext_addr and ext_addr in self._by_ext:
@@ -417,10 +451,10 @@ class TopologyObserver:
         dev = net.get_or_create(mac.src.ext, mac.src.short)
         dev.protocol = PROTO_THREAD
 
-        # Prefer RLOC16 from MLE TLV over MAC short addr (they should match)
-        if nwk.src_addr16 is not None and dev.short_addr is None:
-            dev.short_addr = nwk.src_addr16
-            net._by_short[nwk.src_addr16] = dev
+        # If the MLE TLV carries the sender's RLOC16, use it to merge any
+        # existing DeviceInfo that was only known by short addr.
+        if nwk.src_addr16 is not None and nwk.src_addr16 != dev.short_addr:
+            dev = net.get_or_create(dev.ext_addr, nwk.src_addr16)
 
         if nwk.encrypted:
             dev.roles.add("router")   # only routers send encrypted MLE

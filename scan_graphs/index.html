@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Passive Scan — Networks</title>
+  <style>
+    *{box-sizing:border-box;margin:0;padding:0}
+    body{font-family:monospace;background:#0f0f23;color:#e8e8e8;display:flex;flex-direction:column;height:100vh}
+    #hdr{background:#1a1a3e;padding:8px 14px;font-size:13px;color:#aaa;border-bottom:1px solid #333;display:flex;align-items:center;gap:16px}
+    #hdr b{color:#e8e8e8}
+    #refresh-badge{margin-left:auto;font-size:11px;color:#666}
+    #top{overflow-x:auto;max-height:35vh;border-bottom:1px solid #333}
+    table{border-collapse:collapse;width:100%;font-size:12px}
+    th,td{padding:5px 12px;text-align:left;border-bottom:1px solid #222;white-space:nowrap}
+    th{background:#12122e;color:#999;position:sticky;top:0}
+    tr.pan-row{cursor:pointer}
+    tr.pan-row:hover{background:#1a1a3e}
+    tr.pan-row.active{background:#1a1a3e;outline:1px solid #4e79a7}
+    a{color:#76b7b2;text-decoration:none}
+    iframe{flex:1;border:none;background:#0f0f23}
+  </style>
+</head>
+<body>
+<div id="hdr">
+  <b>Passive 802.15.4 Scan</b>
+  <span>frames: <b>261</b></span>
+  <span>ch11:40  ch12:1  ch20:6  ch23:1  ch25:213</span>
+  <span id="refresh-badge">auto-refresh 10s</span>
+</div>
+<div id="top">
+<table>
+  <tr><th>PAN</th><th>Protocol</th><th>Name</th><th>Channels</th><th>Devices</th><th>Joining</th><th>Frames</th></tr>
+  <tr class="pan-row" data-pan="pan_2916.html"><td><span style="display:inline-block;width:10px;height:10px;background:#76b7b2;border-radius:2px;margin-right:6px"></span><a href="pan_2916.html" target="gf" onclick="event.stopPropagation()">0x2916</a></td><td>Thread</td><td></td><td>20</td><td>1</td><td style="color:#59a14f"></td><td>6</td></tr>
+<tr class="pan-row" data-pan="pan_66bd.html"><td><span style="display:inline-block;width:10px;height:10px;background:#b07aa1;border-radius:2px;margin-right:6px"></span><a href="pan_66bd.html" target="gf" onclick="event.stopPropagation()">0x66bd</a></td><td>Zigbee</td><td></td><td>25</td><td>1</td><td style="color:#59a14f"></td><td>1</td></tr>
+<tr class="pan-row" data-pan="pan_67c5.html"><td><span style="display:inline-block;width:10px;height:10px;background:#edc948;border-radius:2px;margin-right:6px"></span><a href="pan_67c5.html" target="gf" onclick="event.stopPropagation()">0x67c5</a></td><td>Thread</td><td></td><td>25</td><td>3</td><td style="color:#59a14f"></td><td>4</td></tr>
+<tr class="pan-row" data-pan="pan_8b5d.html"><td><span style="display:inline-block;width:10px;height:10px;background:#4e79a7;border-radius:2px;margin-right:6px"></span><a href="pan_8b5d.html" target="gf" onclick="event.stopPropagation()">0x8b5d</a></td><td>Thread</td><td></td><td>11,12</td><td>18</td><td style="color:#59a14f"></td><td>36</td></tr>
+<tr class="pan-row" data-pan="pan_c3c5.html"><td><span style="display:inline-block;width:10px;height:10px;background:#59a14f;border-radius:2px;margin-right:6px"></span><a href="pan_c3c5.html" target="gf" onclick="event.stopPropagation()">0xc3c5</a></td><td>Thread</td><td></td><td>23,25</td><td>33</td><td style="color:#59a14f"></td><td>80</td></tr>
+<tr class="pan-row" data-pan="pan_ce1e.html"><td><span style="display:inline-block;width:10px;height:10px;background:#e15759;border-radius:2px;margin-right:6px"></span><a href="pan_ce1e.html" target="gf" onclick="event.stopPropagation()">0xce1e</a></td><td>Thread</td><td></td><td>25</td><td>3</td><td style="color:#59a14f"></td><td>19</td></tr>
+<tr class="pan-row" data-pan="pan_ef18.html"><td><span style="display:inline-block;width:10px;height:10px;background:#f28e2b;border-radius:2px;margin-right:6px"></span><a href="pan_ef18.html" target="gf" onclick="event.stopPropagation()">0xef18</a></td><td>Zigbee</td><td></td><td>25</td><td>9</td><td style="color:#59a14f"></td><td>36</td></tr>
+</table>
+</div>
+<iframe id="gf" name="gf"></iframe>
+<script>
+  const DEFAULT_SRC = 'pan_2916.html';
+
+  function getParam(k) {
+    return new URLSearchParams(location.search).get(k);
+  }
+  function setParam(k, v) {
+    const p = new URLSearchParams(location.search);
+    p.set(k, v);
+    history.replaceState(null, '', '?' + p.toString());
+  }
+
+  function selectPan(fname) {
+    document.getElementById('gf').src = fname;
+    setParam('pan', fname);
+    document.querySelectorAll('tr.pan-row').forEach(r =>
+      r.classList.toggle('active', r.dataset.pan === fname)
+    );
+  }
+
+  // Restore selection from URL on load
+  const initial = getParam('pan') || DEFAULT_SRC;
+  if (initial) selectPan(initial);
+
+  // Wire up row clicks
+  document.querySelectorAll('tr.pan-row').forEach(r => {
+    r.addEventListener('click', () => selectPan(r.dataset.pan));
+  });
+
+  // Auto-refresh the page while preserving ?pan= selection
+  let countdown = 10;
+  const badge = document.getElementById('refresh-badge');
+  setInterval(() => {
+    countdown--;
+    badge.textContent = `auto-refresh ${countdown}s`;
+    if (countdown <= 0) {
+      // Reload preserves the ?pan= param already in the URL
+      location.reload();
+    }
+  }, 1000);
+</script>
+</body>
+</html>
