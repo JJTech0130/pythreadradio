@@ -355,17 +355,18 @@ def _print_summary(observer: TopologyObserver) -> None:
         devs = net["devices"]
         if not devs:
             continue
-        hdr = f"    {'Address':<20} {'Role':<5} {'ch':<6} {'dBm':>4} {'Tx':>5} {'Rx':>5}  Parent"
+        hdr = f"    {'Short':<8} {'Extended':<18} {'Role':<5} {'ch':<6} {'dBm':>4} {'Tx':>5} {'Rx':>5}  Parent"
         print(hdr)
         print("    " + "─" * (len(hdr) - 4))
         for d in devs:
-            addr   = d["short_addr"] or (d["ext_addr"] or "?")[:18]
+            short  = d["short_addr"] or "─"
+            ext    = d["ext_addr"] or "─"
             roles  = _fmt_roles(set(d["roles"]))
             ch_d   = ",".join(str(c) for c in d["channels"])
             rssi   = f"{d['rssi_avg']:.0f}" if d["rssi_avg"] is not None else "?"
             parent = d["parent_short"] or ""
             name   = f"  ({d['network_name']})" if d.get("network_name") else ""
-            print(f"    {addr:<20} {roles:<5} {ch_d:<6} {rssi:>4} "
+            print(f"    {short:<8} {ext:<18} {roles:<5} {ch_d:<6} {rssi:>4} "
                   f"{d['tx']:>5} {d['rx']:>5}  {parent}{name}")
         print()
 
@@ -405,6 +406,12 @@ def main() -> None:
         help="Output final topology snapshot as JSON instead of a table.",
     )
     parser.add_argument(
+        "--active", action="store_true",
+        help="Inject a broadcast beacon request at the start of each channel dwell "
+             "to solicit Thread and Zigbee beacon responses.  The full dwell window "
+             "still captures all traffic, whether triggered by this probe or not.",
+    )
+    parser.add_argument(
         "--no-reset", action="store_true",
         help="Skip NCP reset on startup.",
     )
@@ -442,8 +449,9 @@ def main() -> None:
         ch_desc = ",".join(str(c) for c in channels)
 
     timeout_desc = f"timeout {args.timeout}s" if args.timeout else "continuous"
+    mode_desc = "active+passive" if args.active else "passive"
     print(
-        f"Passive scan  ch={ch_desc}  dwell={args.dwell}ms  {timeout_desc} …",
+        f"{mode_desc} scan  ch={ch_desc}  dwell={args.dwell}ms  {timeout_desc} …",
         file=sys.stderr,
     )
 
@@ -457,7 +465,7 @@ def main() -> None:
             radio.reset()
         try:
             for cap in passive_scan(radio, channels=channels, dwell_ms=args.dwell,
-                                    deadline=deadline):
+                                    deadline=deadline, active=args.active):
                 new_events = observer.on_frame(cap)
                 if args.events:
                     for ev in new_events:

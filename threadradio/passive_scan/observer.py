@@ -17,7 +17,7 @@ from .parsers.mac import (
     FRAME_TYPE_BEACON, FRAME_TYPE_DATA, FRAME_TYPE_CMD,
     CMD_DATA_REQUEST, CMD_ASSOC_REQUEST, CMD_ASSOC_RESPONSE, CMD_BEACON_REQUEST,
     ADDR_NONE, SF_PAN_COORDINATOR, SF_ASSOC_PERMITTED,
-    BROADCAST_SHORT, parse_mac_header,
+    parse_mac_header,
 )
 from .parsers.protocol import ProtocolRegistry, PROTO_THREAD, PROTO_ZIGBEE, PROTO_IEEE80215
 from .parsers import thread_nwk, zigbee_nwk
@@ -88,6 +88,8 @@ class NetworkInfo:
     ext_pan_id:      bytes | None = None
     protocol:        str = "ieee802154"
     name:            str | None = None   # Thread only
+    version:         int | None = None   # Thread: 1-4 (1.0-1.3); Zigbee: nwkVersion
+    stack_profile:   str | None = None   # Zigbee: "ZigBee" | "ZigBee Pro"
     channels:        set[int] = field(default_factory=set)
     coordinator_ext: bytes | None = None
     permit_joining:  bool = False
@@ -108,7 +110,7 @@ class NetworkInfo:
         return result
 
     def get_or_create(self, ext_addr: bytes | None, short_addr: int | None) -> DeviceInfo:
-        norm_short = short_addr if (short_addr is not None and short_addr != BROADCAST_SHORT) else None
+        norm_short = short_addr if (short_addr is not None and short_addr < 0xFFF8) else None
 
         by_ext   = self._by_ext.get(ext_addr) if ext_addr else None
         by_short = self._by_short.get(norm_short) if norm_short is not None else None
@@ -175,7 +177,7 @@ class NetworkInfo:
     def exists(self, ext_addr: bytes | None, short_addr: int | None) -> bool:
         if ext_addr and ext_addr in self._by_ext:
             return True
-        norm_short = short_addr if (short_addr is not None and short_addr != BROADCAST_SHORT) else None
+        norm_short = short_addr if (short_addr is not None and short_addr < 0xFFF8) else None
         return norm_short is not None and norm_short in self._by_short
 
 
@@ -229,6 +231,7 @@ class TopologyObserver:
     def __init__(self) -> None:
         self.networks:       dict[int, NetworkInfo] = {}
         self._proto_registry = ProtocolRegistry()
+        self._zbee_parser    = zigbee_nwk.ZigbeeNwkParser()
         self.total_frames:   int = 0
         self.channel_counts: dict[int, int] = {}
         self.events:         list[Event] = []
@@ -274,7 +277,10 @@ class TopologyObserver:
             # Also try on unclassified PANs — a successful parse with a valid
             # protocol version is enough to classify the PAN as Zigbee.
             if proto in (PROTO_ZIGBEE, PROTO_IEEE80215):
-                znwk = zigbee_nwk.parse(cap.raw, mac.payload_offset)
+                def _mac_lkp(short_addr: int) -> bytes | None:
+                    d = net._by_short.get(short_addr)
+                    return d.ext_addr if d else None
+                znwk = self._zbee_parser.parse(cap.raw, mac.payload_offset, mac.pan_id, _mac_lkp)
                 if znwk is not None:
                     self._handle_zigbee_nwk(mac, znwk, net, new_events)
 
@@ -369,11 +375,14 @@ class TopologyObserver:
                 dev = net.get_or_create(mac.src.ext, mac.src.short)
                 dev.network_name   = parsed.get("network_name") or dev.network_name
                 dev.permit_joining = parsed.get("joinable", False)
+                net.permit_joining = net.permit_joining or parsed.get("joinable", False)
                 if parsed.get("ext_pan_id"):
                     xpan = bytes.fromhex(parsed["ext_pan_id"])
                     dev.ext_pan_id = xpan
                     net.ext_pan_id = xpan
                 net.name = net.name or parsed.get("network_name")
+                if net.version is None and parsed.get("version") is not None:
+                    net.version = parsed["version"]
 
         elif proto == PROTO_ZIGBEE:
             parsed = _parse_zigbee_beacon(cap.raw, cap.channel, cap.rssi, cap.lqi)
@@ -390,7 +399,12 @@ class TopologyObserver:
                     xpan = bytes.fromhex(parsed["ext_pan_id"])
                     dev.ext_pan_id = xpan
                     net.ext_pan_id = xpan
+                dev.permit_joining = parsed.get("permit_joining", False)
                 net.permit_joining = parsed.get("permit_joining", False)
+                if net.version is None and parsed.get("nwk_version") is not None:
+                    net.version = parsed["nwk_version"]
+                if net.stack_profile is None and parsed.get("stack_profile_name"):
+                    net.stack_profile = parsed["stack_profile_name"]
 
     def _handle_mac_cmd(self, mac: MacHeader, net: NetworkInfo,
                         events: list[Event]) -> None:
@@ -510,6 +524,14 @@ class TopologyObserver:
                 detail=f"PAN 0x{net.pan_id:04x} identified as Zigbee via NWK header",
             ))
 
+        # NWK header ext addresses: merge with any existing short-addr-only record.
+        # These appear when FC bits 11/12 are set — common in route discovery and
+        # source-routed frames.  Skip the Zigbee broadcast range (0xFFF8–0xFFFF).
+        if nwk.src_short is not None and nwk.src_short < 0xFFF8:
+            net.get_or_create(nwk.src_ext, nwk.src_short)
+        if nwk.dst_short is not None and nwk.dst_short < 0xFFF8:
+            net.get_or_create(nwk.dst_ext, nwk.dst_short)
+
         # If NWK src ≠ MAC src, the MAC src is a relay node
         if (mac.src.short is not None and nwk.src_short is not None
                 and mac.src.short != nwk.src_short and nwk.src_short != 0xFFFF):
@@ -574,6 +596,8 @@ def _network_to_dict(net: NetworkInfo) -> dict:
         "ext_pan_id":     net.ext_pan_id.hex() if net.ext_pan_id else None,
         "protocol":       net.protocol,
         "name":           net.name,
+        "version":        net.version,
+        "stack_profile":  net.stack_profile,
         "channels":       sorted(net.channels),
         "permit_joining": net.permit_joining,
         "frame_count":    net.frame_count,

@@ -3,12 +3,16 @@ scanner.py — Passive IEEE 802.15.4 capture with channel hopping.
 
 Puts the NCP into MONITOR filter mode (all frames regardless of FCS or
 address match) and cycles through channels, yielding a CapturedFrame for
-every received packet.  No frames are transmitted.
+every received packet.
 
+In active mode (active=True) a beacon request is injected at the start of
+each channel dwell.  The dwell window itself catches any beacon responses
+that arrive — whether triggered by this probe or by other devices on air.
 Channel switching is explicit via PROP_PHY_CHAN, unlike the active scanner
 which embeds the channel in TX frame metadata.
 """
 
+import struct
 import sys
 import time
 from collections.abc import Generator
@@ -17,12 +21,28 @@ from ..hardware import spinel
 from .observer import CapturedFrame
 
 
+_ACTIVE_REPEAT_MS = 150   # re-probe interval within each channel dwell
+
+
+def _beacon_request_tx(channel: int, seq: int) -> bytes:
+    req = bytearray(spinel.BEACON_REQUEST)
+    req[2] = seq & 0xFF
+    return (
+        struct.pack('<H', len(req)) + bytes(req)
+        + bytes([channel, 4, 15, 1, 0, 0, 0])
+        + struct.pack('<II', 0, 0)
+        + bytes([channel])
+        + struct.pack('<b', 0)
+    )
+
+
 def passive_scan(
     radio,
     channels: list[int] | range = range(11, 27),
     dwell_ms: int = 500,
     deadline: float | None = None,
     single_pass: bool = False,
+    active: bool = False,
 ) -> Generator[CapturedFrame, None, None]:
     """
     Generator: passive 802.15.4 capture across one or more channels.
@@ -42,12 +62,18 @@ def passive_scan(
                      since we are not soliciting responses.
         deadline:    Absolute time.monotonic() at which to stop; None = unlimited.
         single_pass: Exit after one sweep of all channels instead of looping.
+        active:      If True, inject a broadcast beacon request at the start of
+                     each channel dwell to solicit beacon responses.  MONITOR
+                     mode remains active, so all traffic (not just responses to
+                     our probes) is still captured during the dwell window.
     """
     channels = list(channels)
 
     radio.prop_set(spinel.PROP_PHY_ENABLED, 1)
     radio.prop_set(spinel.PROP_MAC_FILTER_MODE, spinel.MAC_FILTER_MODE_MONITOR)
     radio.prop_set(spinel.PROP_MAC_RAW_STREAM_ENABLED, 1)
+
+    seq = 0
 
     try:
         while True:
@@ -56,10 +82,28 @@ def passive_scan(
                     return
                 radio.prop_set(spinel.PROP_PHY_CHAN, channel)
 
+                if active:
+                    radio._prop_set_raw(spinel.PROP_STREAM_RAW,
+                                        _beacon_request_tx(channel, seq))
+                    seq = (seq + 1) & 0xFF
+
                 ch_deadline = time.monotonic() + dwell_ms / 1000
+                next_tx     = time.monotonic() + _ACTIVE_REPEAT_MS / 1000
+
                 while time.monotonic() < ch_deadline:
-                    ms  = max(1, int((ch_deadline - time.monotonic()) * 1000))
+                    now = time.monotonic()
+                    ms  = max(1, int((ch_deadline - now) * 1000))
+                    if active and next_tx < ch_deadline:
+                        ms = min(ms, max(1, int((next_tx - now) * 1000)))
+
                     pkt = radio.recv(timeout_ms=ms)
+
+                    if active and time.monotonic() >= next_tx:
+                        radio._prop_set_raw(spinel.PROP_STREAM_RAW,
+                                            _beacon_request_tx(channel, seq))
+                        seq    = (seq + 1) & 0xFF
+                        next_tx += _ACTIVE_REPEAT_MS / 1000
+
                     if pkt is None:
                         continue
                     _, _, prop_id, value = pkt

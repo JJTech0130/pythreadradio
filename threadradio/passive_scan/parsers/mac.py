@@ -76,7 +76,8 @@ class MacAddr:
 
     @property
     def is_broadcast(self) -> bool:
-        return self.mode == ADDR_SHORT and self.short == BROADCAST_SHORT
+        # 0xFFF8–0xFFFF: IEEE 802.15.4 broadcast (0xFFFF) + Zigbee group/reserved range
+        return self.mode == ADDR_SHORT and self.short is not None and self.short >= 0xFFF8
 
 
 @dataclass
